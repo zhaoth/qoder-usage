@@ -3,8 +3,8 @@
   "manifestVersion": 2,
   "id": "qoder-usage",
   "name": "Qoder 用量",
-  "version": "0.2.0",
-  "description": "在底部状态栏显示 Qoder 用量：已用百分比、剩余额度和今日消耗；悬停看精确用量、周期剩余时间与更新时间，点击刷新。",
+  "version": "0.3.0",
+  "description": "在底部状态栏简短显示 Qoder 用量百分比，点击打开详情面板：已用/总量、剩余额度、周期剩余时间、今日消耗与模型分布、账号信息。",
   "author": {
     "name": "zhaoth",
     "url": "https://github.com/zhaoth"
@@ -24,7 +24,7 @@
         "icon": "gauge",
         "text": "Qoder",
         "tone": "neutral",
-        "tooltip": "Qoder 用量",
+        "tooltip": "点击查看用量详情",
         "command": "qoder-usage.show"
       }
     ],
@@ -32,6 +32,15 @@
       {
         "id": "qoder-usage.show",
         "title": "Qoder 用量：刷新并查看详情"
+      }
+    ],
+    "panels": [
+      {
+        "id": "detail",
+        "title": "Qoder 用量",
+        "icon": "gauge",
+        "entry": "src/panel.tsx",
+        "ui": "components"
       }
     ]
   },

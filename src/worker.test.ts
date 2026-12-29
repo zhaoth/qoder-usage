@@ -1,14 +1,24 @@
 import { afterEach, assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as main from './worker'
 import {
+  buildUsageDetail,
   findQoderCli,
   formatAmount,
   formatDuration,
   formatNumber,
   localDayKey,
+  pickQoderUsagePluginKey,
   scanTranscripts,
   statusText,
   statusTone,
@@ -17,13 +27,16 @@ import {
   type StatusModel,
   type TranscriptCache
 } from './worker'
+import type { UsageDetailModel } from './protocol'
 
 const ENV_KEYS = [
   'QODER_USAGE_CLI',
   'QODER_USAGE_PROJECTS',
   'QODER_USAGE_INTERVAL_MS',
+  'ORCA_CLI_COMMAND',
   'FAKE_NODE',
-  'FAKE_SCRIPT'
+  'FAKE_SCRIPT',
+  'FAKE_ORCA_LOG'
 ]
 const savedEnv = new Map<string, string | undefined>()
 const tempDirs: string[] = []
@@ -96,14 +109,60 @@ function makeFakeCli(usageResponse: unknown): string {
   return wrapper
 }
 
+let orcaLogFile = ''
+
+function makeFakeOrca(opts: { plugins?: unknown; openExit?: number; log?: string } = {}): string {
+  const log = opts.log ?? join(makeTempDir(), 'orca-cli.log')
+  orcaLogFile = log
+  const plugins = JSON.stringify(
+    opts.plugins ?? [
+      { pluginKey: 'fork-bridge', status: 'running', isDev: true },
+      { pluginKey: 'local.qoder-usage', status: 'running', isDev: true }
+    ]
+  )
+  const script = join(makeTempDir(), 'orca')
+  writeFileSync(
+    script,
+    `#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_ORCA_LOG"
+case "$1 $2" in
+  "plugin list")
+    printf '%s\\n' '{"ok":true,"result":{"plugins":${plugins}}}'
+    ;;
+  "plugin open")
+    printf '%s\\n' '{"ok":true}'
+    exit ${opts.openExit ?? 0}
+    ;;
+esac
+exit 0
+`
+  )
+  chmodSync(script, 0o755)
+  setEnv('FAKE_ORCA_LOG', log)
+  return script
+}
+
+function orcaCalls(): string[] {
+  if (!orcaLogFile) return []
+  try {
+    return readFileSync(orcaLogFile, 'utf8')
+      .split('\n')
+      .filter((line) => line.length > 0)
+  } catch {
+    return []
+  }
+}
+
 async function startWorker(env: {
   cli: string
   projects?: string
   intervalMs?: number
+  orca?: string
 }): Promise<TestWorker> {
   setEnv('QODER_USAGE_CLI', env.cli)
   setEnv('QODER_USAGE_PROJECTS', env.projects ?? 'none')
   setEnv('QODER_USAGE_INTERVAL_MS', String(env.intervalMs ?? 0))
+  setEnv('ORCA_CLI_COMMAND', env.orca ?? makeFakeOrca())
   worker = await mountWorker(main, { host: mockHost() })
   return worker
 }
@@ -150,13 +209,61 @@ test('shows used percent and remaining credits from the Qoder CLI daemon', async
   const detail = await w.command('qoder-usage.show')
   const last = lastStatusCall(w)
   assert.equal(last.id, 'usage')
-  assert.equal(last.text, 'Qoder 已用 15% · 余 4,509')
+  assert.equal(last.text, 'Qoder 15%')
   assert.equal(last.tone, 'neutral')
-  assert.match(last.tooltip, /^已用 751 \/ 5,260 Credits（15%） · 21天10小时 · 更新于 \d{2}:\d{2}$/)
+  assert.equal(last.tooltip, '点击查看用量详情')
   assert.ok(typeof detail === 'string')
   assert.match(detail, /^Qoder 用量（更新于 \d{2}:\d{2}）/)
   assert.match(detail, /共享资源包：已用 751 \/ 5,260 Credits（15%），剩余 4,509 Credits/)
   assert.match(detail, /账号：Enterprise · Test Org · tester@example\.com/)
+  assert.deepEqual(orcaCalls(), [
+    'plugin list --json',
+    'plugin open local.qoder-usage --panel detail --json'
+  ])
+  assert.deepEqual(w.refusals, [])
+  assert.deepEqual(w.host.refusals, [])
+})
+
+test('the status bar click refreshes the detail and opens the panel through the Orca CLI', async () => {
+  const cli = makeFakeCli({
+    usage: {
+      expiresAt: Date.now() + 86_400_000,
+      isQuotaExceeded: false,
+      orgResourcePackage: { used: 751, cap: 5260, remaining: 4509, available: true, unit: 'credits' }
+    }
+  })
+  const w = await startWorker({ cli })
+  const first = await w.command('qoder-usage.show')
+  assert.ok(
+    typeof first === 'string' &&
+      first.includes('共享资源包：已用 751 / 5,260 Credits（15%），剩余 4,509 Credits')
+  )
+  assert.deepEqual(orcaCalls(), [
+    'plugin list --json',
+    'plugin open local.qoder-usage --panel detail --json'
+  ])
+  await w.command('qoder-usage.show')
+  assert.deepEqual(orcaCalls(), [
+    'plugin list --json',
+    'plugin open local.qoder-usage --panel detail --json',
+    'plugin open local.qoder-usage --panel detail --json'
+  ])
+  assert.deepEqual(w.refusals, [])
+  assert.deepEqual(w.host.refusals, [])
+})
+
+test('a failing plugin open is logged and the command still returns the detail text', async () => {
+  const cli = makeFakeCli({
+    usage: {
+      expiresAt: Date.now() + 86_400_000,
+      orgResourcePackage: { used: 1, cap: 10, remaining: 9, available: true, unit: 'credits' }
+    }
+  })
+  const orca = makeFakeOrca({ openExit: 1 })
+  const w = await startWorker({ cli, orca })
+  const detail = await w.command('qoder-usage.show')
+  assert.ok(typeof detail === 'string' && detail.includes('共享资源包'))
+  assert.ok(w.logs.some((line) => line.includes('打开详情面板失败')))
   assert.deepEqual(w.refusals, [])
   assert.deepEqual(w.host.refusals, [])
 })
@@ -185,12 +292,9 @@ test("adds today's credits to the status bar next to the quota", async () => {
   const w = await startWorker({ cli, projects })
   const detail = await w.command('qoder-usage.show')
   const last = lastStatusCall(w)
-  assert.equal(last.text, 'Qoder 已用 15% · 余 4,509 · 今日 12.5')
+  assert.equal(last.text, 'Qoder 15%')
   assert.equal(last.tone, 'neutral')
-  assert.match(
-    last.tooltip,
-    /^已用 751 \/ 5,260 Credits（15%） · 21天10小时 · 今日 12\.5 Credits · 更新于 \d{2}:\d{2}$/
-  )
+  assert.equal(last.tooltip, '点击查看用量详情')
   assert.ok(typeof detail === 'string' && detail.includes('今日：12.5 Credits · 1 条回复 · 1 个会话'))
   assert.deepEqual(w.refusals, [])
   assert.deepEqual(w.host.refusals, [])
@@ -233,9 +337,9 @@ test('falls back to today credits from Qoder transcripts when the daemon is off'
   const w = await startWorker({ cli: 'off', projects })
   const detail = await w.command('qoder-usage.show')
   const last = lastStatusCall(w)
-  assert.equal(last.text, 'Qoder 今日 7.75 Credits')
+  assert.equal(last.text, 'Qoder 今日 7.75')
   assert.equal(last.tone, 'neutral')
-  assert.match(last.tooltip, /^今日 7\.75 Credits · 更新于 \d{2}:\d{2}$/)
+  assert.equal(last.tooltip, '点击查看用量详情')
   assert.ok(!last.tooltip.includes('读取失败'))
   assert.ok(typeof detail === 'string' && detail.includes('今日：7.75 Credits · 2 条回复 · 2 个会话'))
   assert.deepEqual(w.refusals, [])
@@ -248,7 +352,7 @@ test('reports a missing Qoder CLI through the tooltip and logs, without refusals
   const last = lastStatusCall(w)
   assert.equal(last.text, 'Qoder 用量不可用')
   assert.equal(last.tone, 'neutral')
-  assert.match(last.tooltip, /^额度读取失败：/)
+  assert.equal(last.tooltip, '额度读取失败，点击查看详情')
   assert.ok(typeof detail === 'string' && detail.includes('额度读取失败：'))
   assert.ok(w.logs.some((line) => line.includes('无法启动 Qoder CLI')))
   assert.deepEqual(w.refusals, [])
@@ -266,10 +370,9 @@ test('turns danger when the quota is used up and warning near the limit', async 
   const w = await startWorker({ cli: usedUp })
   await w.command('qoder-usage.show')
   const full = lastStatusCall(w)
-  assert.match(full.text, /^Qoder 已用 100% · /)
-  assert.match(full.text, /余 0$/)
+  assert.equal(full.text, 'Qoder 100%')
   assert.equal(full.tone, 'danger')
-  assert.match(full.tooltip, /额度已用尽/)
+  assert.equal(full.tooltip, '点击查看用量详情')
   await w.deactivate()
   worker = undefined
 
@@ -283,7 +386,7 @@ test('turns danger when the quota is used up and warning near the limit', async 
   await w2.command('qoder-usage.show')
   const near = lastStatusCall(w2)
   assert.equal(near.tone, 'warning')
-  assert.match(near.text, /^Qoder 已用 90% · /)
+  assert.equal(near.text, 'Qoder 90%')
   assert.deepEqual(w2.refusals, [])
 })
 
@@ -300,7 +403,7 @@ test('sums personal plan quotas when there is no shared package', async () => {
   const w = await startWorker({ cli })
   const detail = await w.command('qoder-usage.show')
   const last = lastStatusCall(w)
-  assert.equal(last.text, 'Qoder 已用 17% · 余 1,250')
+  assert.equal(last.text, 'Qoder 17%')
   assert.equal(last.tone, 'neutral')
   assert.ok(typeof detail === 'string')
   assert.match(detail, /套餐：已用 250 \/ 1,000 Credits（25%），剩余 750 Credits/)
@@ -315,7 +418,7 @@ test('refreshes on the configured interval and stops on deactivate', async () =>
   const w = await startWorker({ cli, intervalMs: 100 })
   await waitFor(() => w.host.callsOf('statusBar.update').length >= 2)
   const calls = w.host.callsOf('statusBar.update') as StatusCall[]
-  assert.match(calls[calls.length - 1].text, /^Qoder 已用 42%/)
+  assert.equal(calls[calls.length - 1].text, 'Qoder 42%')
   await w.deactivate()
   worker = undefined
   await new Promise<void>((resolve) => setTimeout(resolve, 120))
@@ -426,16 +529,13 @@ test('formats durations, amounts and day keys', () => {
     error: null,
     updatedAt: new Date(2026, 11, 29, 13, 47).getTime()
   }
-  assert.equal(statusText(tooltipModel), 'Qoder 已用 15% · 余 4,509 · 今日 152.29')
-  assert.equal(statusText({ ...tooltipModel, today: null }), 'Qoder 已用 15% · 余 4,509')
+  assert.equal(statusText(tooltipModel), 'Qoder 15%')
+  assert.equal(statusText({ ...tooltipModel, today: null }), 'Qoder 15%')
   assert.equal(
     statusText({ ...tooltipModel, quota: null, today: { ...tooltipModel.today!, credits: 7.75 } }),
-    'Qoder 今日 7.75 Credits'
+    'Qoder 今日 7.75'
   )
-  assert.equal(
-    statusTooltip(tooltipModel, tooltipModel.updatedAt),
-    '已用 751 / 5,260 Credits（15%） · 今日 152.29 Credits · 更新于 13:47'
-  )
+  assert.equal(statusTooltip(tooltipModel), '点击查看用量详情')
   const withExpiry: StatusModel = {
     ...tooltipModel,
     quota: {
@@ -443,14 +543,157 @@ test('formats durations, amounts and day keys', () => {
       expiresAt: tooltipModel.updatedAt + ((21 * 24 + 10) * 60_000) * 60
     }
   }
+  assert.equal(statusTooltip(withExpiry), '点击查看用量详情')
   assert.equal(
-    statusTooltip(withExpiry, withExpiry.updatedAt),
-    '已用 751 / 5,260 Credits（15%） · 21天10小时 · 今日 152.29 Credits · 更新于 13:47'
+    statusTooltip({ ...tooltipModel, quota: null, today: null, error: 'boom' }),
+    '额度读取失败，点击查看详情'
   )
   assert.equal(
-    statusTooltip({ ...tooltipModel, quota: null, today: null, error: 'boom' }, tooltipModel.updatedAt),
-    '额度读取失败：boom · 更新于 13:47'
+    statusTooltip({ ...tooltipModel, quota: null, today: { ...tooltipModel.today!, credits: 7.75 } }),
+    '点击查看用量详情'
   )
+})
+
+test('buildUsageDetail lays out the quota, today and account rows for the panel', () => {
+  const now = new Date(2026, 11, 29, 14, 5).getTime()
+  const model: StatusModel = {
+    quota: {
+      source: 'shared',
+      label: '共享资源包',
+      used: 879,
+      total: 5260,
+      remaining: 4381,
+      percent: 17,
+      unit: 'credits',
+      expiresAt: now + ((21 * 24 + 9) * 60 + 0) * 60_000,
+      exceeded: false
+    },
+    today: {
+      day: '2026-12-29',
+      credits: 228.04,
+      messages: 12,
+      sessions: 3,
+      models: [
+        { model: 'auto', credits: 180, messages: 10 },
+        { model: 'performance', credits: 48.04, messages: 2 }
+      ],
+      lastAt: now - 120_000
+    },
+    error: null,
+    updatedAt: now
+  }
+  const raw = {
+    orgResourcePackage: { used: 879, cap: 5260, remaining: 4381, available: true, unit: 'credits' }
+  }
+  const account = {
+    subscriptionType: 'Enterprise',
+    organizationName: 'Test Org',
+    name: 'tester@example.com'
+  }
+  const detail = buildUsageDetail(model, raw, account, now)
+  assert.equal(detail.tone, 'neutral')
+  assert.equal(detail.percent, 17)
+  assert.equal(detail.percentLabel, '已用 17%')
+  assert.equal(detail.usedTotal, '879 / 5,260 Credits')
+  assert.equal(detail.remaining, '4,381 Credits')
+  assert.equal(detail.remainingTime, '21天9小时')
+  assert.equal(detail.expiresAt, '2027-01-19 23:05')
+  assert.equal(detail.blocks.length, 1)
+  assert.equal(detail.blocks[0].label, '共享资源包')
+  assert.equal(detail.blocks[0].summary, '已用 879 / 5,260 Credits（17%） · 剩余 4,381 Credits')
+  assert.equal(detail.today?.credits, '228.04 Credits')
+  assert.equal(detail.today?.messages, 12)
+  assert.equal(detail.today?.sessions, 3)
+  assert.deepEqual(detail.today?.models, [
+    { model: 'auto', credits: '180 Credits' },
+    { model: 'performance', credits: '48.04 Credits' }
+  ])
+  assert.equal(detail.today?.lastActivity, '2026-12-29 14:03')
+  assert.equal(detail.account, 'Enterprise · Test Org · tester@example.com')
+  assert.equal(detail.error, null)
+  assert.equal(detail.updatedClock, '14:05')
+
+  const noQuota = buildUsageDetail({ ...model, quota: null, error: '未找到 Qoder CLI' }, null, null, now)
+  assert.equal(noQuota.percent, null)
+  assert.equal(noQuota.percentLabel, '额度不可用')
+  assert.equal(noQuota.tone, 'neutral')
+  assert.equal(noQuota.error, '未找到 Qoder CLI')
+  assert.equal(noQuota.usedTotal, null)
+  assert.equal(noQuota.remaining, null)
+  assert.deepEqual(noQuota.blocks, [])
+  assert.equal(noQuota.account, null)
+  assert.equal(noQuota.today?.credits, '228.04 Credits')
+
+  const off = buildUsageDetail({ ...model, quota: null, error: null }, null, null, now)
+  assert.equal(off.percentLabel, '暂无额度')
+  assert.equal(off.error, null)
+})
+
+test('panel requests return the detail model and updates are posted to the open panel', async () => {
+  const now = Date.now()
+  const projects = makeTempDir()
+  mkdirSync(join(projects, 'proj-a'), { recursive: true })
+  writeFileSync(
+    join(projects, 'proj-a', 'session.jsonl'),
+    `${JSON.stringify({
+      type: 'assistant',
+      timestamp: new Date(now - 60_000).toISOString(),
+      sessionId: 's1',
+      message: { id: 'm1', model: 'auto', role: 'assistant', usage: { credits: 12.5 } }
+    })}\n`
+  )
+  const cli = makeFakeCli({
+    usage: {
+      expiresAt: now + 86_400_000,
+      isQuotaExceeded: false,
+      orgResourcePackage: { used: 751, cap: 5260, remaining: 4509, available: true, unit: 'credits' }
+    }
+  })
+  const w = await startWorker({ cli, projects })
+  const detail = await w.request('usage.detail', { refresh: true }, { panel: 'detail' })
+  assert.equal(detail.percent, 15)
+  assert.equal(detail.percentLabel, '已用 15%')
+  assert.equal(detail.usedTotal, '751 / 5,260 Credits')
+  assert.equal(detail.remaining, '4,509 Credits')
+  assert.equal(detail.blocks[0].label, '共享资源包')
+  assert.equal(detail.today?.credits, '12.5 Credits')
+  assert.equal(detail.today?.messages, 1)
+  assert.equal(detail.account, 'Enterprise · Test Org · tester@example.com')
+  const posted = w.posts.filter((entry) => entry.event === 'usage.updated')
+  assert.ok(posted.length >= 1, 'no usage.updated post')
+  const latest = posted[posted.length - 1]
+  assert.ok(latest.panel, 'usage.updated was not targeted at the requesting panel')
+  assert.equal((latest.payload as UsageDetailModel).percentLabel, '已用 15%')
+  assert.deepEqual(w.refusals, [])
+  assert.deepEqual(w.host.refusals, [])
+})
+
+test('pickQoderUsagePluginKey prefers a running dev plugin and ignores other plugins', () => {
+  assert.equal(
+    pickQoderUsagePluginKey([
+      { pluginKey: 'fork-bridge', status: 'running', isDev: true },
+      { pluginKey: 'acme.qoder-usage', status: 'idle', isDev: false },
+      { pluginKey: 'local.qoder-usage', status: 'running', isDev: true },
+      { pluginKey: 'acme.qoder-usage-extra', status: 'running', isDev: true }
+    ]),
+    'local.qoder-usage'
+  )
+  assert.equal(
+    pickQoderUsagePluginKey([
+      { pluginKey: 'acme.qoder-usage', status: 'idle', isDev: false },
+      { pluginKey: 'local.qoder-usage', status: 'idle', isDev: true }
+    ]),
+    'local.qoder-usage'
+  )
+  assert.equal(
+    pickQoderUsagePluginKey([
+      { pluginKey: 'acme.qoder-usage', status: 'idle', isDev: false },
+      { pluginKey: 'acme.qoder-usage', status: 'running', isDev: false }
+    ]),
+    'acme.qoder-usage'
+  )
+  assert.equal(pickQoderUsagePluginKey([{ pluginKey: 'fork-bridge' }]), null)
+  assert.equal(pickQoderUsagePluginKey(null), null)
 })
 
 test('scanTranscripts reads only new lines and ignores unfinished ones', async () => {

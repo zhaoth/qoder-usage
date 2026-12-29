@@ -3,6 +3,7 @@
 // when the daemon is unavailable the item falls back to today's credits scanned from Qoder's
 // local transcripts (`~/.qoder-cn/projects/**/*.jsonl`).
 import type { OrcaWorkerApi } from 'orca/worker'
+import type { UsageDetailModel, UsageDetailTone } from './protocol'
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { open, readdir, stat } from 'node:fs/promises'
@@ -12,8 +13,11 @@ import { basename, join } from 'node:path'
 
 const ITEM_ID = 'usage'
 const COMMAND_ID = 'qoder-usage.show'
+const PANEL_ID = 'detail'
 const DEFAULT_INTERVAL_MS = 60_000
 const DAEMON_TIMEOUT_MS = 12_000
+const PANEL_OPEN_TIMEOUT_MS = 10_000
+const DETAIL_STALE_MS = 10_000
 const TEXT_MAX = 64
 const TOOLTIP_MAX = 256
 
@@ -459,11 +463,6 @@ function formatRange(used: number, total: number, unit: string): string {
   return `${formatNumber(used)} / ${formatNumber(total)} Credits`
 }
 
-// Status bar text stays short: credits carry no unit there (the tooltip spells it out).
-function compactAmount(value: number, unit: string): string {
-  return unitKind(unit) === 'credits' ? formatNumber(value) : formatAmount(value, unit)
-}
-
 export function formatDuration(ms: number): string {
   if (ms <= 0) return '已到期'
   const minutes = Math.floor(ms / 60_000)
@@ -727,49 +726,32 @@ export function statusTone(quota: QuotaSummary | null): StatusTone {
 
 export function statusText(model: StatusModel): string {
   const { quota, today } = model
-  if (quota) {
-    const parts: string[] = [`已用 ${quota.percent}%`]
-    if (quota.remaining !== null) parts.push(`余 ${compactAmount(quota.remaining, quota.unit)}`)
-    if (today && today.credits > 0) parts.push(`今日 ${formatNumber(today.credits)}`)
-    return truncate(`Qoder ${parts.join(' · ')}`, TEXT_MAX)
-  }
-  if (today && today.credits > 0) {
-    return truncate(`Qoder 今日 ${formatAmount(today.credits, 'credits')}`, TEXT_MAX)
-  }
+  if (quota) return truncate(`Qoder ${quota.percent}%`, TEXT_MAX)
+  if (today && today.credits > 0) return truncate(`Qoder 今日 ${formatNumber(today.credits)}`, TEXT_MAX)
   return 'Qoder 用量不可用'
 }
 
-// Orca's tooltip is one non-wrapping line (the popper wrapper has min-width: max-content),
-// so keep it short: everything the status bar text does not already show.
-export function statusTooltip(model: StatusModel, nowMs: number): string {
-  const { quota, today, error, updatedAt } = model
-  const parts: string[] = []
-  if (quota) {
-    if (quota.used !== null && quota.total !== null && quota.source !== 'percent') {
-      parts.push(`已用 ${formatRange(quota.used, quota.total, quota.unit)}（${quota.percent}%）`)
-    } else {
-      parts.push(`已用 ${quota.percent}%`)
-    }
-    if (quota.expiresAt !== null) parts.push(formatDuration(quota.expiresAt - nowMs))
-    if (quota.exceeded) parts.push('额度已用尽')
-  } else if (error) {
-    parts.push(`额度读取失败：${error}`)
-  }
-  if (today) {
-    if (today.credits > 0) {
-      parts.push(`今日 ${formatAmount(today.credits, 'credits')}`)
-    } else {
-      parts.push('今日暂无使用')
-    }
-  }
-  parts.push(`更新于 ${formatClock(updatedAt)}`)
-  return truncate(parts.join(' · '), TOOLTIP_MAX)
+// The status bar stays short and the hover tooltip is only a hint: everything else lives in the
+// detail panel, which opens in the right sidebar when the item is clicked.
+export function statusTooltip(model: StatusModel): string {
+  const tooltip = !model.quota && model.error ? '额度读取失败，点击查看详情' : '点击查看用量详情'
+  return truncate(tooltip, TOOLTIP_MAX)
 }
 
-function describeBlocks(usage: JsonObject | null, nowMs: number): string[] {
+export type UsageBlock = {
+  label: string
+  used: number
+  total: number
+  unit: string
+  remaining: number
+  percent: number
+  exhausted: boolean
+}
+
+export function usageBlocks(usage: JsonObject | null, nowMs: number): UsageBlock[] {
   const u = asObject(usage)
   if (!u) return []
-  const lines: string[] = []
+  const blocks: UsageBlock[] = []
   const add = (label: string, raw: JsonObject | null): void => {
     const block = usableBlock(raw, nowMs)
     if (!block) return
@@ -778,10 +760,15 @@ function describeBlocks(usage: JsonObject | null, nowMs: number): string[] {
     if (total === null || total <= 0 || used === null) return
     const unit = asString(block.unit) ?? pickUnit(u)
     const remaining = Math.max(0, asNumber(block.remaining) ?? total - used)
-    const percent = percentOf(used, total)
-    let line = `${label}：已用 ${formatRange(used, total, unit)}（${percent}%），剩余 ${formatAmount(remaining, unit)}`
-    if (remaining <= 0) line += '（已用尽）'
-    lines.push(line)
+    blocks.push({
+      label,
+      used,
+      total,
+      unit,
+      remaining,
+      percent: percentOf(used, total),
+      exhausted: remaining <= 0
+    })
   }
   add('共享资源包', asObject(u.orgResourcePackage) ?? asObject(u.org_resource_package))
   add('套餐', asObject(u.userQuota) ?? asObject(u.user_quota))
@@ -793,7 +780,15 @@ function describeBlocks(usage: JsonObject | null, nowMs: number): string[] {
       add(label, asObject(item))
     })
   }
-  return lines
+  return blocks
+}
+
+export function describeBlocks(usage: JsonObject | null, nowMs: number): string[] {
+  return usageBlocks(usage, nowMs).map((block) => {
+    let line = `${block.label}：已用 ${formatRange(block.used, block.total, block.unit)}（${block.percent}%），剩余 ${formatAmount(block.remaining, block.unit)}`
+    if (block.exhausted) line += '（已用尽）'
+    return line
+  })
 }
 
 function describeAccount(account: JsonObject | null): string | null {
@@ -848,6 +843,182 @@ export function buildDetail(
   return lines.join('\n')
 }
 
+function detailTone(quota: QuotaSummary | null): UsageDetailTone {
+  const tone = statusTone(quota)
+  return tone === 'warning' || tone === 'danger' ? tone : 'neutral'
+}
+
+export function buildUsageDetail(
+  model: StatusModel,
+  usageRaw: JsonObject | null,
+  account: JsonObject | null,
+  nowMs: number
+): UsageDetailModel {
+  const { quota, today, error, updatedAt } = model
+  const blocks = usageBlocks(usageRaw, nowMs).map((block) => {
+    let summary = `已用 ${formatRange(block.used, block.total, block.unit)}（${block.percent}%） · 剩余 ${formatAmount(block.remaining, block.unit)}`
+    if (block.exhausted) summary += '（已用尽）'
+    return { label: block.label, summary, exhausted: block.exhausted }
+  })
+  const used = quota ? quota.used : null
+  const total = quota ? quota.total : null
+  const usedTotal =
+    quota && quota.source !== 'percent' && used !== null && total !== null
+      ? formatRange(used, total, quota.unit)
+      : null
+  let percentLabel = '暂无额度'
+  if (quota) percentLabel = `已用 ${quota.percent}%`
+  else if (error) percentLabel = '额度不可用'
+  const accountLine = describeAccount(account)
+  return {
+    tone: detailTone(quota),
+    percent: quota ? quota.percent : null,
+    percentLabel,
+    usedTotal,
+    remaining: quota && quota.remaining !== null ? formatAmount(quota.remaining, quota.unit) : null,
+    remainingTime: quota && quota.expiresAt !== null ? formatDuration(quota.expiresAt - nowMs) : null,
+    expiresAt: quota && quota.expiresAt !== null ? formatDateTime(quota.expiresAt) : null,
+    exceeded: quota ? quota.exceeded : false,
+    blocks,
+    today: today
+      ? {
+          credits: today.credits > 0 ? formatAmount(today.credits, 'credits') : null,
+          messages: today.messages,
+          sessions: today.sessions,
+          models: today.models.slice(0, 4).map((entry) => ({
+            model: entry.model,
+            credits: formatAmount(entry.credits, 'credits')
+          })),
+          lastActivity: today.lastAt !== null ? formatDateTime(today.lastAt) : null
+        }
+      : null,
+    account: accountLine ? accountLine.replace(/^账号：/, '') : null,
+    error,
+    updatedClock: formatClock(updatedAt)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Opening the detail panel from the status bar click
+
+type ProcessResult = { code: number | null; stdout: string; stderr: string }
+
+function runProcess(
+  command: string,
+  args: readonly string[],
+  timeoutMs: number
+): Promise<ProcessResult> {
+  return new Promise<ProcessResult>((resolve, reject) => {
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(command, args, { env: process.env })
+    } catch (caught) {
+      reject(toError(caught))
+      return
+    }
+    let done = false
+    let stdout = ''
+    let stderr = ''
+    const outDecoder = new TextDecoder()
+    const errDecoder = new TextDecoder()
+    const finish = (action: () => void): void => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      action()
+    }
+    const timer = setTimeout(() => {
+      finish(() => {
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          // already gone
+        }
+        reject(new Error(`${basename(command)} 在 ${timeoutMs} 毫秒内没有响应`))
+      })
+    }, timeoutMs)
+    unrefTimer(timer)
+    child.stdout?.on('data', (chunk: Uint8Array) => {
+      if (stdout.length < 200_000) stdout += outDecoder.decode(chunk, { stream: true })
+    })
+    child.stdout?.on('error', () => {})
+    child.stderr?.on('data', (chunk: Uint8Array) => {
+      if (stderr.length < 20_000) stderr += errDecoder.decode(chunk, { stream: true })
+    })
+    child.stderr?.on('error', () => {})
+    child.on('error', (error: Error) => finish(() => reject(error)))
+    child.on('exit', (code: number | null) => finish(() => resolve({ code, stdout, stderr })))
+  })
+}
+
+export function orcaCliCommand(env: Record<string, string | undefined> = process.env): string {
+  const configured = env.ORCA_CLI_COMMAND?.trim()
+  if (configured) return configured
+  const bundled = '/Applications/Orca.app/Contents/Resources/bin/orca'
+  if (process.platform === 'darwin' && existsSync(bundled)) return bundled
+  return 'orca'
+}
+
+export function pickQoderUsagePluginKey(plugins: unknown): string | null {
+  if (!Array.isArray(plugins)) return null
+  const candidates: { key: string; status: string | null; isDev: boolean }[] = []
+  for (const raw of plugins) {
+    const entry = asObject(raw)
+    if (!entry) continue
+    const key = asString(entry.pluginKey)
+    if (!key || !(key === 'qoder-usage' || key.endsWith('.qoder-usage'))) continue
+    candidates.push({ key, status: asString(entry.status), isDev: entry.isDev === true })
+  }
+  if (candidates.length === 0) return null
+  candidates.sort((a, b) => {
+    const running = Number(b.status === 'running') - Number(a.status === 'running')
+    if (running !== 0) return running
+    const dev = Number(b.isDev) - Number(a.isDev)
+    if (dev !== 0) return dev
+    return a.key.localeCompare(b.key)
+  })
+  return candidates[0].key
+}
+
+export async function openDetailPanel(
+  log: (message: string) => void,
+  cache: { key: string | null },
+  env: Record<string, string | undefined> = process.env
+): Promise<boolean> {
+  const cli = orcaCliCommand(env)
+  const run = (args: readonly string[]): Promise<ProcessResult> =>
+    runProcess(cli, args, PANEL_OPEN_TIMEOUT_MS)
+  const describeFailure = (result: ProcessResult): string => {
+    const detail = (result.stderr || result.stdout).trim()
+    return detail ? truncate(detail, 200) : `退出码 ${result.code ?? '?'}`
+  }
+  try {
+    if (!cache.key) {
+      const listed = await run(['plugin', 'list', '--json'])
+      if (listed.code !== 0) throw new Error(`plugin list 失败：${describeFailure(listed)}`)
+      let parsed: unknown = null
+      try {
+        parsed = JSON.parse(listed.stdout) as unknown
+      } catch {
+        parsed = null
+      }
+      const plugins = asObject(asObject(parsed)?.result)?.plugins
+      const key = pickQoderUsagePluginKey(plugins)
+      if (!key) throw new Error('Orca 中没有找到 Qoder 用量插件')
+      cache.key = key
+    }
+    const opened = await run(['plugin', 'open', cache.key, '--panel', PANEL_ID, '--json'])
+    if (opened.code !== 0) {
+      cache.key = null
+      throw new Error(`plugin open 失败：${describeFailure(opened)}`)
+    }
+    return true
+  } catch (caught) {
+    log(`qoder-usage: 打开详情面板失败：${toError(caught).message}`)
+    return false
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Worker lifecycle
 
@@ -897,6 +1068,22 @@ export default function activate(orca: OrcaWorkerApi): void {
   let timer: number | null = null
   let loggedError: string | null = null
   let warnedNoSurface = false
+  const openPanels = new Set<string>()
+  const panelKeyCache: { key: string | null } = { key: null }
+
+  const detailModel = (): UsageDetailModel => buildUsageDetail(snapshot, usageRaw, account, Date.now())
+
+  const postDetail = (): void => {
+    if (disposed || openPanels.size === 0) return
+    const model = detailModel()
+    for (const panel of openPanels) {
+      try {
+        orca.panels.post('usage.updated', model, { panel })
+      } catch (caught) {
+        orca.log(`qoder-usage: panels.post 失败：${toError(caught).message}`)
+      }
+    }
+  }
 
   const publish = async (): Promise<void> => {
     if (disposed) return
@@ -907,13 +1094,12 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
       return
     }
-    const nowMs = Date.now()
     try {
       await orca.host.call('statusBar.update', {
         id: ITEM_ID,
         text: statusText(snapshot),
         tone: statusTone(snapshot.quota),
-        tooltip: statusTooltip(snapshot, nowMs)
+        tooltip: statusTooltip(snapshot)
       })
     } catch (caught) {
       orca.log(`qoder-usage: statusBar.update 失败：${toError(caught).message}`)
@@ -960,6 +1146,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
     if (!error) loggedError = null
     await publish()
+    postDetail()
   }
 
   const refresh = (): Promise<void> => {
@@ -984,8 +1171,30 @@ export default function activate(orca: OrcaWorkerApi): void {
     return run
   }
 
+  orca.panels.handle('usage.detail', async (input, context) => {
+    const panelId = context.panel?.id
+    if (panelId) {
+      openPanels.delete(panelId)
+      openPanels.add(panelId)
+      while (openPanels.size > 20) {
+        const oldest = openPanels.values().next().value
+        if (oldest === undefined) break
+        openPanels.delete(oldest)
+      }
+    }
+    const force = input?.refresh === true
+    try {
+      if (running) await running
+      if (force || Date.now() - snapshot.updatedAt > DETAIL_STALE_MS) await refresh()
+    } catch {
+      // refreshOnce handles its own failures; answer with the last snapshot
+    }
+    return detailModel()
+  })
+
   orca.commands.register(COMMAND_ID, async () => {
     await refresh()
+    await openDetailPanel((message) => orca.log(message), panelKeyCache, env)
     return buildDetail(snapshot, usageRaw, account, Date.now())
   })
 
@@ -1002,6 +1211,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       timer = null
     }
     cache.clear()
+    openPanels.clear()
+    panelKeyCache.key = null
     const child = activeChild
     activeChild = null
     if (child) {

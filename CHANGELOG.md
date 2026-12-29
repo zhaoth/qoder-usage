@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 — 2026-12-29
+
+- Status bar text is now just the percentage: `Qoder 17%`; the hover tooltip is a short hint (`点击查看用量详情`).
+- Clicking the status bar item now opens a multi-line detail panel (`contributes.panels`, id `detail`) in Orca's right sidebar instead of the hover line: used percentage + progress, quota rows (remaining, used / total, time left, valid until), one row per package, today's credits / replies / sessions / last activity / models, account, and the update time. The panel has a refresh button and receives `usage.updated` posts from the worker.
+- The `qoder-usage.show` command refreshes and opens the panel through the local Orca CLI (`orca plugin list --json`, then `orca plugin open <key> --panel detail --json`), cached after the first success and logged on failure.
+- Worker↔panel protocol in `src/protocol.ts` (`usage.detail` request, `usage.updated` event); panel tests, check scenarios and fake-CLI worker tests.
+
 ## 0.2.0 — 2026-12-29
 
 - Status bar text is shorter: `Qoder 已用 16% · 余 4,443 · 今日 173.83` (duration moved into the tooltip, credits unit dropped from the bar).
