@@ -5,17 +5,17 @@ An Orca plugin whose status bar item shows just the Qoder used percentage; click
 
 [中文](#中文) · [English](#english)
 
-### 截图 · Screenshots
-
-![Qoder 用量封面：状态栏显示 Qoder 23%，点击打开侧边栏详情面板（账号信息已脱敏）](assets/cover.png)
-
-| 详情面板（点击状态栏后打开） | 状态栏（正常 / 偏高 / 用尽 / 降级 / 不可用） |
-| --- | --- |
-| ![Qoder 用量详情面板（账号信息已脱敏）](assets/screenshot-detail.png) | ![Qoder 用量状态栏](assets/screenshot-statusbar.png) |
-
 ---
 
 ## 中文
+
+### 截图
+
+![封面：Orca 状态栏显示 Qoder 23%，点击打开右侧边栏详情（账号信息已脱敏）](assets/cover.png)
+
+| 详情面板（点击状态栏后打开） | 状态栏（正常 / 偏高 / 用尽 / 降级 / 不可用） |
+| --- | --- |
+| ![详情面板（账号信息已脱敏）](assets/screenshot-detail.png) | ![状态栏](assets/screenshot-statusbar.png) |
 
 ### 功能
 
@@ -42,8 +42,8 @@ Qoder 17%
 ### 安装
 
 - Orca 界面：Settings → Plugins → Add plugin → 填入 Git 地址
-  `https://github.com/zhaoth/qoder-usage#v0.3.1`（或最新 tag）。
-- 命令行：`orca plugin install zhaoth/qoder-usage@v0.3.1`。
+  `https://github.com/zhaoth/qoder-usage#v0.3.2`（或最新 tag）。
+- 命令行：`orca plugin install zhaoth/qoder-usage@v0.3.2`。
 - 插件目录页：<https://orca.dev/plugins/zhaoth/qoder-usage>（收录后可直接在插件目录中搜索 "Qoder 用量"）。
 
 本插件是 `trusted-worker`（运行自己的代码、调用本机 Qoder CLI 与 Orca CLI），安装时需要批准一次。
@@ -132,6 +132,14 @@ orca plugin release-entry . --json   # 发版后生成 catalog release 条目
 
 ## English
 
+### Screenshots
+
+![Cover: Qoder 23% in Orca's status bar; clicking opens the detail panel in the right sidebar (account info masked)](assets/cover.png)
+
+| Detail panel (opens on click) | Status bar (normal / warning / danger / fallback / unavailable) |
+| --- | --- |
+| ![Detail panel (account info masked)](assets/screenshot-detail.png) | ![Status bar](assets/screenshot-statusbar.png) |
+
 ### Features
 
 Status bar text (just the percentage, one line):
@@ -160,8 +168,8 @@ Qoder 17%
 ### Install
 
 - In Orca: Settings → Plugins → Add plugin → paste the Git URL
-  `https://github.com/zhaoth/qoder-usage#v0.3.1` (or the latest tag).
-- From a terminal: `orca plugin install zhaoth/qoder-usage@v0.3.1`.
+  `https://github.com/zhaoth/qoder-usage#v0.3.2` (or the latest tag).
+- From a terminal: `orca plugin install zhaoth/qoder-usage@v0.3.2`.
 - Directory page: <https://orca.dev/plugins/zhaoth/qoder-usage>.
 
 This plugin is `trusted-worker` (it runs its own code and invokes the local Qoder CLI and Orca CLI), so Orca asks

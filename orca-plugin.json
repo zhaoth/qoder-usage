@@ -3,8 +3,8 @@
   "manifestVersion": 2,
   "id": "qoder-usage",
   "name": "Qoder 用量",
-  "version": "0.3.1",
-  "description": "在 Orca 底部状态栏只显示 Qoder 用量百分比；点击打开右侧边栏详情面板：已用额度与进度、剩余额度与资源包、周期剩余时间、今日消耗与模型分布、账号信息。",
+  "version": "0.3.2",
+  "description": "在 Orca 底部状态栏只显示 Qoder 用量百分比；点击打开右侧边栏详情面板：已用额度与进度、剩余额度与资源包、周期剩余时间、今日消耗与模型分布、账号信息。 / Shows just the Qoder used percentage in Orca's status bar; click for a right-sidebar detail panel with used quota and progress, remaining quota and packages, cycle time left, today's usage and models, and account info.",
   "author": {
     "name": "zhaoth",
     "url": "https://github.com/zhaoth"
