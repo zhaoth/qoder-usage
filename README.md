@@ -5,6 +5,14 @@ An Orca plugin whose status bar item shows just the Qoder used percentage; click
 
 [中文](#中文) · [English](#english)
 
+### 截图 · Screenshots
+
+![Qoder 用量封面：状态栏显示 Qoder 23%，点击打开侧边栏详情面板（账号信息已脱敏）](assets/cover.png)
+
+| 详情面板（点击状态栏后打开） | 状态栏（正常 / 偏高 / 用尽 / 降级 / 不可用） |
+| --- | --- |
+| ![Qoder 用量详情面板（账号信息已脱敏）](assets/screenshot-detail.png) | ![Qoder 用量状态栏](assets/screenshot-statusbar.png) |
+
 ---
 
 ## 中文
@@ -34,8 +42,8 @@ Qoder 17%
 ### 安装
 
 - Orca 界面：Settings → Plugins → Add plugin → 填入 Git 地址
-  `https://github.com/zhaoth/qoder-usage#v0.3.0`（或最新 tag）。
-- 命令行：`orca plugin install zhaoth/qoder-usage@v0.3.0`。
+  `https://github.com/zhaoth/qoder-usage#v0.3.1`（或最新 tag）。
+- 命令行：`orca plugin install zhaoth/qoder-usage@v0.3.1`。
 - 插件目录页：<https://orca.dev/plugins/zhaoth/qoder-usage>（收录后可直接在插件目录中搜索 "Qoder 用量"）。
 
 本插件是 `trusted-worker`（运行自己的代码、调用本机 Qoder CLI 与 Orca CLI），安装时需要批准一次。
@@ -95,6 +103,7 @@ Qoder 17%
 - `src/panel.check.ts`、`src/panel.test.tsx`：面板的 check 场景与 `orca plugin test` 用例。
 - `src/worker.test.ts`：worker 用例（假 CLI 守护进程 + 临时会话记录目录 + 假 Orca CLI + 纯函数单测）。
 - `src/node-shims.d.ts`：worker 用到的少量 Node API 的最小类型声明（`.orca/types` 不带 `@types/node`）。
+- `assets/`：插件页用的图标（`icon.png`）、封面（`cover.png`）与截图（`screenshot-detail.png`、`screenshot-statusbar.png`，账号信息已脱敏）。
 - `CHANGELOG.md`、`LICENSE`（MIT）。
 
 ### 开发
@@ -151,8 +160,8 @@ Qoder 17%
 ### Install
 
 - In Orca: Settings → Plugins → Add plugin → paste the Git URL
-  `https://github.com/zhaoth/qoder-usage#v0.3.0` (or the latest tag).
-- From a terminal: `orca plugin install zhaoth/qoder-usage@v0.3.0`.
+  `https://github.com/zhaoth/qoder-usage#v0.3.1` (or the latest tag).
+- From a terminal: `orca plugin install zhaoth/qoder-usage@v0.3.1`.
 - Directory page: <https://orca.dev/plugins/zhaoth/qoder-usage>.
 
 This plugin is `trusted-worker` (it runs its own code and invokes the local Qoder CLI and Orca CLI), so Orca asks
@@ -221,6 +230,8 @@ Set these in the environment that launches Orca (the worker inherits Orca's envi
 - `src/panel.check.ts`, `src/panel.test.tsx`: panel check scenarios and `orca plugin test` cases.
 - `src/worker.test.ts`: worker cases (fake CLI daemon, temp transcript dirs, fake Orca CLI, pure function tests).
 - `src/node-shims.d.ts`: minimal type declarations for the few Node APIs the worker uses.
+- `assets/`: plugin page icon (`icon.png`), cover (`cover.png`) and screenshots
+  (`screenshot-detail.png`, `screenshot-statusbar.png`, with account info masked).
 - `CHANGELOG.md`, `LICENSE` (MIT).
 
 ### Development

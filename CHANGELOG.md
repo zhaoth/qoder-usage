@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1 — 2026-12-29
+
+- Plugin page assets in `assets/`, wired into `orca-plugin.json`: `icon` (512×512), `cover` (1600×1000) and two dark screenshots (detail panel, status bar) with alt text and captions. Account details in the screenshots are masked.
+- Refreshed the manifest description; the README shows the cover and screenshots.
+
 ## 0.3.0 — 2026-12-29
 
 - Status bar text is now just the percentage: `Qoder 17%`; the hover tooltip is a short hint (`点击查看用量详情`).
