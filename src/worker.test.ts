@@ -11,6 +11,7 @@ import {
   localDayKey,
   scanTranscripts,
   statusText,
+  statusTone,
   statusTooltip,
   summarizeUsage,
   type StatusModel,
@@ -123,7 +124,7 @@ function lastStatusCall(w: TestWorker): StatusCall {
   return calls[calls.length - 1]
 }
 
-test('shows used percent, time left and remaining credits from the Qoder CLI daemon', async () => {
+test('shows used percent and remaining credits from the Qoder CLI daemon', async () => {
   const expiresAt = Date.now() + ((21 * 24 + 10) * 60 + 1) * 60_000
   const cli = makeFakeCli({
     usage: {
@@ -149,13 +150,48 @@ test('shows used percent, time left and remaining credits from the Qoder CLI dae
   const detail = await w.command('qoder-usage.show')
   const last = lastStatusCall(w)
   assert.equal(last.id, 'usage')
-  assert.equal(last.text, 'Qoder 已用 15% · 21天10小时 · 余 4,509 Credits')
+  assert.equal(last.text, 'Qoder 已用 15% · 余 4,509')
   assert.equal(last.tone, 'neutral')
-  assert.match(last.tooltip, /^已用 751 \/ 5,260 Credits（15%） · 更新于 \d{2}:\d{2}$/)
+  assert.match(last.tooltip, /^已用 751 \/ 5,260 Credits（15%） · 21天10小时 · 更新于 \d{2}:\d{2}$/)
   assert.ok(typeof detail === 'string')
   assert.match(detail, /^Qoder 用量（更新于 \d{2}:\d{2}）/)
   assert.match(detail, /共享资源包：已用 751 \/ 5,260 Credits（15%），剩余 4,509 Credits/)
   assert.match(detail, /账号：Enterprise · Test Org · tester@example\.com/)
+  assert.deepEqual(w.refusals, [])
+  assert.deepEqual(w.host.refusals, [])
+})
+
+test("adds today's credits to the status bar next to the quota", async () => {
+  const now = Date.now()
+  const projects = makeTempDir()
+  mkdirSync(join(projects, 'proj-a'), { recursive: true })
+  writeFileSync(
+    join(projects, 'proj-a', 'session.jsonl'),
+    `${JSON.stringify({
+      type: 'assistant',
+      timestamp: new Date(now - 60_000).toISOString(),
+      sessionId: 's1',
+      message: { id: 'm1', model: 'auto', role: 'assistant', usage: { credits: 12.5 } }
+    })}\n`
+  )
+  const expiresAt = now + ((21 * 24 + 10) * 60 + 1) * 60_000
+  const cli = makeFakeCli({
+    usage: {
+      expiresAt,
+      isQuotaExceeded: false,
+      orgResourcePackage: { used: 751, cap: 5260, remaining: 4509, available: true, unit: 'credits' }
+    }
+  })
+  const w = await startWorker({ cli, projects })
+  const detail = await w.command('qoder-usage.show')
+  const last = lastStatusCall(w)
+  assert.equal(last.text, 'Qoder 已用 15% · 余 4,509 · 今日 12.5')
+  assert.equal(last.tone, 'neutral')
+  assert.match(
+    last.tooltip,
+    /^已用 751 \/ 5,260 Credits（15%） · 21天10小时 · 今日 12\.5 Credits · 更新于 \d{2}:\d{2}$/
+  )
+  assert.ok(typeof detail === 'string' && detail.includes('今日：12.5 Credits · 1 条回复 · 1 个会话'))
   assert.deepEqual(w.refusals, [])
   assert.deepEqual(w.host.refusals, [])
 })
@@ -231,7 +267,7 @@ test('turns danger when the quota is used up and warning near the limit', async 
   await w.command('qoder-usage.show')
   const full = lastStatusCall(w)
   assert.match(full.text, /^Qoder 已用 100% · /)
-  assert.match(full.text, /余 0 Credits$/)
+  assert.match(full.text, /余 0$/)
   assert.equal(full.tone, 'danger')
   assert.match(full.tooltip, /额度已用尽/)
   await w.deactivate()
@@ -264,7 +300,7 @@ test('sums personal plan quotas when there is no shared package', async () => {
   const w = await startWorker({ cli })
   const detail = await w.command('qoder-usage.show')
   const last = lastStatusCall(w)
-  assert.equal(last.text, 'Qoder 已用 17% · 2天5小时 · 余 1,250 Credits')
+  assert.equal(last.text, 'Qoder 已用 17% · 余 1,250')
   assert.equal(last.tone, 'neutral')
   assert.ok(typeof detail === 'string')
   assert.match(detail, /套餐：已用 250 \/ 1,000 Credits（25%），剩余 750 Credits/)
@@ -312,10 +348,32 @@ test('summarizeUsage prefers the shared package over the stale total percentage'
   assert.equal(summary.expiresAt, now + 1000)
 
   assert.equal(summarizeUsage({ totalUsagePercentage: 37 }, now)?.percent, 37)
-  assert.equal(
-    summarizeUsage({ userQuota: { total: 100, used: 100, available: true } }, now)?.exceeded,
-    true
+  assert.equal(summarizeUsage({ userQuota: { total: 100, used: 100, available: true } }, now)?.exceeded, true)
+  const almost = summarizeUsage(
+    {
+      orgResourcePackage: { used: 5259, cap: 5260, remaining: 1, available: true, unit: 'credits' }
+    },
+    now
   )
+  assert.ok(almost)
+  assert.equal(almost.percent, 99)
+  assert.equal(almost.exceeded, false)
+  assert.equal(statusTone(almost), 'warning')
+  const usedUp = summarizeUsage(
+    {
+      orgResourcePackage: { used: 5260, cap: 5260, remaining: 0, available: true, unit: 'credits' }
+    },
+    now
+  )
+  assert.ok(usedUp)
+  assert.equal(usedUp.percent, 100)
+  assert.equal(usedUp.exceeded, true)
+  assert.equal(statusTone(usedUp), 'danger')
+  const almostPercent = summarizeUsage({ totalUsagePercentage: 99.6 }, now)
+  assert.ok(almostPercent)
+  assert.equal(almostPercent.percent, 99)
+  assert.equal(almostPercent.exceeded, false)
+  assert.equal(summarizeUsage({ totalUsagePercentage: 100 }, now)?.exceeded, true)
   assert.equal(
     summarizeUsage(
       {
@@ -344,7 +402,7 @@ test('formats durations, amounts and day keys', () => {
   assert.equal(formatNumber(0.04), '0.04')
   assert.equal(localDayKey(new Date(2026, 11, 29, 23, 59).getTime()), '2026-12-29')
   const model: StatusModel = { quota: null, today: null, error: 'boom', updatedAt: 0 }
-  assert.equal(statusText(model, 0), 'Qoder 用量不可用')
+  assert.equal(statusText(model), 'Qoder 用量不可用')
   const tooltipModel: StatusModel = {
     quota: {
       source: 'shared',
@@ -368,12 +426,29 @@ test('formats durations, amounts and day keys', () => {
     error: null,
     updatedAt: new Date(2026, 11, 29, 13, 47).getTime()
   }
+  assert.equal(statusText(tooltipModel), 'Qoder 已用 15% · 余 4,509 · 今日 152.29')
+  assert.equal(statusText({ ...tooltipModel, today: null }), 'Qoder 已用 15% · 余 4,509')
   assert.equal(
-    statusTooltip(tooltipModel),
-    '已用 751 / 5,260 Credits（15%） · 今日 152.29 Credits · 更新于 13:47'
+    statusText({ ...tooltipModel, quota: null, today: { ...tooltipModel.today!, credits: 7.75 } }),
+    'Qoder 今日 7.75 Credits'
   )
   assert.equal(
-    statusTooltip({ ...tooltipModel, quota: null, today: null, error: 'boom' }),
+    statusTooltip(tooltipModel, tooltipModel.updatedAt),
+    '已用 751 / 5,260 Credits（15%） · 今日 152.29 Credits · 更新于 13:47'
+  )
+  const withExpiry: StatusModel = {
+    ...tooltipModel,
+    quota: {
+      ...tooltipModel.quota!,
+      expiresAt: tooltipModel.updatedAt + ((21 * 24 + 10) * 60_000) * 60
+    }
+  }
+  assert.equal(
+    statusTooltip(withExpiry, withExpiry.updatedAt),
+    '已用 751 / 5,260 Credits（15%） · 21天10小时 · 今日 152.29 Credits · 更新于 13:47'
+  )
+  assert.equal(
+    statusTooltip({ ...tooltipModel, quota: null, today: null, error: 'boom' }, tooltipModel.updatedAt),
     '额度读取失败：boom · 更新于 13:47'
   )
 })

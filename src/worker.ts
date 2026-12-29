@@ -1,5 +1,5 @@
-// Shows Qoder quota in Orca's status bar: used percentage, time left in the cycle and the
-// remaining amount. Quota comes headlessly from the Qoder CLI SDK daemon (`qoderclicn --sdk`);
+// Shows Qoder quota in Orca's status bar: used percentage, remaining amount and today's
+// credits. Quota comes headlessly from the Qoder CLI SDK daemon (`qoderclicn --sdk`);
 // when the daemon is unavailable the item falls back to today's credits scanned from Qoder's
 // local transcripts (`~/.qoder-cn/projects/**/*.jsonl`).
 import type { OrcaWorkerApi } from 'orca/worker'
@@ -300,7 +300,9 @@ export type QuotaSummary = {
 
 function percentOf(used: number, total: number): number {
   if (total <= 0) return 0
-  return clamp(Math.ceil((used * 100) / total), 0, 100)
+  // 100% and danger are reserved for a quota that is actually used up.
+  if (used >= total) return 100
+  return clamp(Math.ceil((used * 100) / total), 0, 99)
 }
 
 function pickUnit(u: JsonObject): string {
@@ -399,7 +401,7 @@ export function summarizeUsage(usage: unknown, nowMs: number): QuotaSummary | nu
 
   const percentage = asNumber(u.totalUsagePercentage) ?? asNumber(u.total_usage_percentage)
   if (percentage !== null) {
-    const percent = clamp(Math.round(percentage), 0, 100)
+    const percent = percentage >= 100 ? 100 : clamp(Math.round(percentage), 0, 99)
     return {
       source: 'percent',
       label: '用量',
@@ -455,6 +457,11 @@ function formatRange(used: number, total: number, unit: string): string {
   if (kind === 'money') return `${money(used)} / ${money(total)}`
   if (kind === 'other') return `${formatNumber(used)} / ${formatNumber(total)} ${unit.trim()}`
   return `${formatNumber(used)} / ${formatNumber(total)} Credits`
+}
+
+// Status bar text stays short: credits carry no unit there (the tooltip spells it out).
+function compactAmount(value: number, unit: string): string {
+  return unitKind(unit) === 'credits' ? formatNumber(value) : formatAmount(value, unit)
 }
 
 export function formatDuration(ms: number): string {
@@ -718,12 +725,12 @@ export function statusTone(quota: QuotaSummary | null): StatusTone {
   return 'neutral'
 }
 
-export function statusText(model: StatusModel, nowMs: number): string {
+export function statusText(model: StatusModel): string {
   const { quota, today } = model
   if (quota) {
     const parts: string[] = [`已用 ${quota.percent}%`]
-    if (quota.expiresAt !== null) parts.push(formatDuration(quota.expiresAt - nowMs))
-    if (quota.remaining !== null) parts.push(`余 ${formatAmount(quota.remaining, quota.unit)}`)
+    if (quota.remaining !== null) parts.push(`余 ${compactAmount(quota.remaining, quota.unit)}`)
+    if (today && today.credits > 0) parts.push(`今日 ${formatNumber(today.credits)}`)
     return truncate(`Qoder ${parts.join(' · ')}`, TEXT_MAX)
   }
   if (today && today.credits > 0) {
@@ -734,7 +741,7 @@ export function statusText(model: StatusModel, nowMs: number): string {
 
 // Orca's tooltip is one non-wrapping line (the popper wrapper has min-width: max-content),
 // so keep it short: everything the status bar text does not already show.
-export function statusTooltip(model: StatusModel): string {
+export function statusTooltip(model: StatusModel, nowMs: number): string {
   const { quota, today, error, updatedAt } = model
   const parts: string[] = []
   if (quota) {
@@ -743,6 +750,7 @@ export function statusTooltip(model: StatusModel): string {
     } else {
       parts.push(`已用 ${quota.percent}%`)
     }
+    if (quota.expiresAt !== null) parts.push(formatDuration(quota.expiresAt - nowMs))
     if (quota.exceeded) parts.push('额度已用尽')
   } else if (error) {
     parts.push(`额度读取失败：${error}`)
@@ -903,9 +911,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     try {
       await orca.host.call('statusBar.update', {
         id: ITEM_ID,
-        text: statusText(snapshot, nowMs),
+        text: statusText(snapshot),
         tone: statusTone(snapshot.quota),
-        tooltip: statusTooltip(snapshot)
+        tooltip: statusTooltip(snapshot, nowMs)
       })
     } catch (caught) {
       orca.log(`qoder-usage: statusBar.update 失败：${toError(caught).message}`)
