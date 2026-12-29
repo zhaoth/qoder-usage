@@ -11,6 +11,7 @@ import {
   localDayKey,
   scanTranscripts,
   statusText,
+  statusTooltip,
   summarizeUsage,
   type StatusModel,
   type TranscriptCache
@@ -150,9 +151,7 @@ test('shows used percent, time left and remaining credits from the Qoder CLI dae
   assert.equal(last.id, 'usage')
   assert.equal(last.text, 'Qoder 已用 15% · 21天10小时 · 余 4,509 Credits')
   assert.equal(last.tone, 'neutral')
-  assert.match(last.tooltip, /^Qoder 共享资源包：已用 751 \/ 5,260 Credits（15%） · 剩余 4,509 Credits/)
-  assert.match(last.tooltip, /有效期至 \d{4}-\d{2}-\d{2} \d{2}:\d{2}（21天10小时）/)
-  assert.match(last.tooltip, /点击刷新$/)
+  assert.match(last.tooltip, /^已用 751 \/ 5,260 Credits（15%） · 更新于 \d{2}:\d{2}$/)
   assert.ok(typeof detail === 'string')
   assert.match(detail, /^Qoder 用量（更新于 \d{2}:\d{2}）/)
   assert.match(detail, /共享资源包：已用 751 \/ 5,260 Credits（15%），剩余 4,509 Credits/)
@@ -200,8 +199,7 @@ test('falls back to today credits from Qoder transcripts when the daemon is off'
   const last = lastStatusCall(w)
   assert.equal(last.text, 'Qoder 今日 7.75 Credits')
   assert.equal(last.tone, 'neutral')
-  assert.match(last.tooltip, /^今日 7\.75 Credits（2 个会话）/)
-  assert.match(last.tooltip, /点击刷新$/)
+  assert.match(last.tooltip, /^今日 7\.75 Credits · 更新于 \d{2}:\d{2}$/)
   assert.ok(!last.tooltip.includes('读取失败'))
   assert.ok(typeof detail === 'string' && detail.includes('今日：7.75 Credits · 2 条回复 · 2 个会话'))
   assert.deepEqual(w.refusals, [])
@@ -214,7 +212,7 @@ test('reports a missing Qoder CLI through the tooltip and logs, without refusals
   const last = lastStatusCall(w)
   assert.equal(last.text, 'Qoder 用量不可用')
   assert.equal(last.tone, 'neutral')
-  assert.match(last.tooltip, /^Qoder 额度读取失败：/)
+  assert.match(last.tooltip, /^额度读取失败：/)
   assert.ok(typeof detail === 'string' && detail.includes('额度读取失败：'))
   assert.ok(w.logs.some((line) => line.includes('无法启动 Qoder CLI')))
   assert.deepEqual(w.refusals, [])
@@ -347,6 +345,37 @@ test('formats durations, amounts and day keys', () => {
   assert.equal(localDayKey(new Date(2026, 11, 29, 23, 59).getTime()), '2026-12-29')
   const model: StatusModel = { quota: null, today: null, error: 'boom', updatedAt: 0 }
   assert.equal(statusText(model, 0), 'Qoder 用量不可用')
+  const tooltipModel: StatusModel = {
+    quota: {
+      source: 'shared',
+      label: '共享资源包',
+      used: 751,
+      total: 5260,
+      remaining: 4509,
+      percent: 15,
+      unit: 'credits',
+      expiresAt: null,
+      exceeded: false
+    },
+    today: {
+      day: '2026-12-29',
+      credits: 152.29,
+      messages: 12,
+      sessions: 7,
+      models: [],
+      lastAt: null
+    },
+    error: null,
+    updatedAt: new Date(2026, 11, 29, 13, 47).getTime()
+  }
+  assert.equal(
+    statusTooltip(tooltipModel),
+    '已用 751 / 5,260 Credits（15%） · 今日 152.29 Credits · 更新于 13:47'
+  )
+  assert.equal(
+    statusTooltip({ ...tooltipModel, quota: null, today: null, error: 'boom' }),
+    '额度读取失败：boom · 更新于 13:47'
+  )
 })
 
 test('scanTranscripts reads only new lines and ignores unfinished ones', async () => {
